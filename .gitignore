@@ -1,0 +1,5 @@
+build/
+dist/
+build.local.ps1
+*.pdb
+*.obj
