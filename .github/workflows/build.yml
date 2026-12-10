@@ -1,0 +1,70 @@
+name: Build & Test
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-win-x64:
+    name: Windows x64 (MSVC C++20 / AVX2 / Direct2D)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Fetch upstream MaaEnd assets
+        shell: pwsh
+        run: |
+          $upDir = "build/upstream/MaaEnd"
+          New-Item -ItemType Directory -Force -Path $upDir | Out-Null
+          git -C $upDir init -q
+          git -C $upDir remote add origin https://github.com/MaaEnd/MaaEnd.git
+          git -C $upDir sparse-checkout init --cone
+          git -C $upDir sparse-checkout set assets
+          git -C $upDir fetch --depth 1 --filter=blob:none origin 774d11c426ba48d543f04b018a43207ea21cde3e
+          if ($LASTEXITCODE -ne 0) {
+            git -C $upDir fetch --depth 1 --filter=blob:none origin v2
+            if ($LASTEXITCODE -ne 0) { throw "Failed to fetch upstream MaaEnd assets" }
+          }
+          git -C $upDir checkout -q FETCH_HEAD
+
+      - name: Compile maaend.pak, maaend-lite.exe & run native test suite
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File .\build.ps1 -Test
+
+      - name: Package portable bundle
+        shell: pwsh
+        run: |
+          $stage = "build/stage/maaend-lite-win-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -LiteralPath "dist/maaend-lite.exe", "dist/maaend.pak", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md" -Destination $stage -Force
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/maaend-lite-win-x64.zip" -Force
+
+      - name: Upload portable bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: maaend-lite-win-x64
+          path: |
+            dist/maaend-lite-win-x64.zip
+            dist/maaend-lite.exe
+            dist/maaend.pak
+            dist/slim_audit.json
+            dist/ui_preview.png
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/maaend-lite-win-x64.zip
