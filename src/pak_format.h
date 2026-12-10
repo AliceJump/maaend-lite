@@ -5,7 +5,7 @@
 namespace maaend_lite {
 
 inline constexpr char kPakMagic[4] = {'M', 'E', 'P', 'K'};
-inline constexpr uint32_t kPakVersion = 1;
+inline constexpr uint32_t kPakVersion = 2;
 inline constexpr uint32_t kPakSectionCount = 14;
 
 enum PakSectionId : uint32_t {
@@ -38,16 +38,24 @@ enum class RecoKind : uint16_t {
 };
 
 enum class ActKind : uint16_t {
-    DoNothing  = 0,
-    Click      = 1,
-    LongPress  = 2,
-    Swipe      = 3,
-    Key        = 4,
-    InputText  = 5,
-    StartApp   = 6,
-    StopApp    = 7,
-    StopTask   = 8,
-    Custom     = 9,
+    DoNothing    = 0,
+    Click        = 1,
+    LongPress    = 2,
+    Swipe        = 3,
+    Key          = 4,
+    InputText    = 5,
+    StartApp     = 6,
+    StopApp      = 7,
+    StopTask     = 8,
+    Custom       = 9,
+    KeyDown      = 10,
+    KeyUp        = 11,
+    LongPressKey = 12,
+    Scroll       = 13,
+    TouchDown    = 14,
+    TouchMove    = 15,
+    TouchUp      = 16,
+    Screencap    = 17,
 };
 
 enum class OptionKind : uint32_t {
@@ -92,8 +100,9 @@ struct PakTask {
     uint32_t opt_first;
     uint32_t opt_count;
     uint32_t flags;
+    uint32_t override_s; // MEPK v2: task-level pipeline_override JSON
 };
-static_assert(sizeof(PakTask) == 32);
+static_assert(sizeof(PakTask) == 36);
 
 struct PakOption {
     uint32_t name_s;
@@ -104,8 +113,9 @@ struct PakOption {
     uint32_t case_first;
     uint32_t case_count;
     uint32_t flags;
+    uint32_t override_s; // MEPK v2: option-level pipeline_override JSON (for input options)
 };
-static_assert(sizeof(PakOption) == 32);
+static_assert(sizeof(PakOption) == 36);
 
 struct PakOptionCase {
     uint32_t name_s;
@@ -114,8 +124,9 @@ struct PakOptionCase {
     uint32_t sub_opt_first;
     uint32_t sub_opt_count;
     uint32_t override_s;
+    uint32_t flags; // MEPK v2: bit 0 = input pipeline_type is int
 };
-static_assert(sizeof(PakOptionCase) == 24);
+static_assert(sizeof(PakOptionCase) == 28);
 
 struct PakPreset {
     uint32_t name_s;
@@ -155,8 +166,9 @@ struct PakNode {
     uint32_t custom_reco_s;
     uint32_t custom_act_s;
     uint32_t expected_s;
+    uint32_t spec_json_s; // MEPK v2: full normalized MaaFramework v5 node JSON spec
 };
-static_assert(sizeof(PakNode) == 80);
+static_assert(sizeof(PakNode) == 84);
 
 struct PakImageEntry {
     uint32_t path_s;

@@ -28,12 +28,35 @@ bool ContainsCaseInsensitive(const std::wstring& hay, const wchar_t* needle) {
     return low_h.find(low_n) != std::wstring::npos;
 }
 
+void ButtonMessagesForContact(int contact, UINT& msg_down, UINT& msg_up, WPARAM& mk_mask,
+                              DWORD& ev_down, DWORD& ev_up) noexcept {
+    if (contact == 1) {
+        msg_down = WM_RBUTTONDOWN;
+        msg_up = WM_RBUTTONUP;
+        mk_mask = MK_RBUTTON;
+        ev_down = MOUSEEVENTF_RIGHTDOWN;
+        ev_up = MOUSEEVENTF_RIGHTUP;
+    } else if (contact == 2) {
+        msg_down = WM_MBUTTONDOWN;
+        msg_up = WM_MBUTTONUP;
+        mk_mask = MK_MBUTTON;
+        ev_down = MOUSEEVENTF_MIDDLEDOWN;
+        ev_up = MOUSEEVENTF_MIDDLEUP;
+    } else {
+        msg_down = WM_LBUTTONDOWN;
+        msg_up = WM_LBUTTONUP;
+        mk_mask = MK_LBUTTON;
+        ev_down = MOUSEEVENTF_LEFTDOWN;
+        ev_up = MOUSEEVENTF_LEFTUP;
+    }
+}
+
 } // namespace
 
 std::vector<GameWindowInfo> Win32Controller::EnumerateEndfieldWindows() {
     std::vector<GameWindowInfo> out;
     EnumWindows([](HWND hwnd, LPARAM lparam) -> BOOL {
-        if (!IsWindowVisible(hwnd)) return TRUE;
+        if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return TRUE;
         wchar_t cls[128]{};
         wchar_t title[256]{};
         GetClassNameW(hwnd, cls, 127);
@@ -89,6 +112,13 @@ bool Win32Controller::IsAttached() const noexcept {
     return hwnd_ != 0 && IsWindow(reinterpret_cast<HWND>(hwnd_));
 }
 
+bool Win32Controller::IsWindowOccluded() const noexcept {
+    HWND h = reinterpret_cast<HWND>(hwnd_);
+    if (!h || !IsWindow(h)) return true;
+    if (IsIconic(h) || !IsWindowVisible(h)) return true;
+    return false;
+}
+
 bool Win32Controller::RefreshClientMetrics() {
     HWND h = reinterpret_cast<HWND>(hwnd_);
     if (!h || !IsWindow(h)) return false;
@@ -111,16 +141,25 @@ bool Win32Controller::RefreshClientMetrics() {
     return true;
 }
 
-void Win32Controller::ToClientPoint(int x1080, int y1080, int& cx, int& cy) const noexcept {
-    cx = (x1080 * std::max(1, info_.client_w)) / 1920;
-    cy = (y1080 * std::max(1, info_.client_h)) / 1080;
+void Win32Controller::ToClientPoint(int x720, int y720, int& cx, int& cy) const noexcept {
+    cx = (x720 * std::max(1, info_.client_w)) / kWorkWidth;
+    cy = (y720 * std::max(1, info_.client_h)) / kWorkHeight;
+}
+
+bool Win32Controller::Capture720p(ImageBuffer& out_frame) {
+    return CaptureFrame(out_frame, kWorkWidth, kWorkHeight);
 }
 
 bool Win32Controller::Capture1080p(ImageBuffer& out_frame) {
-    if (!RefreshClientMetrics()) return false;
+    return CaptureFrame(out_frame, 1920, 1080);
+}
+
+bool Win32Controller::CaptureFrame(ImageBuffer& out_frame, int target_w, int target_h) {
+    if (!RefreshClientMetrics() || target_w <= 0 || target_h <= 0) return false;
     HWND h = reinterpret_cast<HWND>(hwnd_);
     const int cw = info_.client_w;
     const int ch = info_.client_h;
+    if (cw <= 1 || ch <= 1) return false;
 
     HDC hdc_win = GetDC(h);
     if (!hdc_win) return false;
@@ -144,136 +183,315 @@ bool Win32Controller::Capture1080p(ImageBuffer& out_frame) {
     }
 
     HGDIOBJ old_src = SelectObject(hdc_src, hbm_src);
-    BOOL ok = PrintWindow(h, hdc_src, PW_CLIENTONLY | PW_RENDERFULLCONTENT);
+    BOOL ok = FALSE;
+    if (backend_ == InputBackend::ForegroundSendInput) {
+        ok = BitBlt(hdc_src, 0, 0, cw, ch, hdc_win, 0, 0, SRCCOPY);
+    }
+    if (!ok) {
+        ok = PrintWindow(h, hdc_src, PW_CLIENTONLY | PW_RENDERFULLCONTENT);
+    }
     if (!ok) {
         ok = BitBlt(hdc_src, 0, 0, cw, ch, hdc_win, 0, 0, SRCCOPY);
     }
 
-    out_frame = {};
-    out_frame.width = 1920;
-    out_frame.height = 1080;
-    out_frame.bgra.resize(1920u * 1080u * 4u);
-
-    const auto* sbytes = static_cast<const uint8_t*>(src_bits);
-    if (cw == 1920 && ch == 1080) {
-        std::copy(sbytes, sbytes + out_frame.bgra.size(), out_frame.bgra.begin());
-    } else {
-        for (int y = 0; y < 1080; ++y) {
-            const int sy = (y * ch) / 1080;
-            const uint8_t* srow = sbytes + static_cast<size_t>(sy) * cw * 4;
-            uint8_t* drow = out_frame.bgra.data() + static_cast<size_t>(y) * 1920 * 4;
-            for (int x = 0; x < 1920; ++x) {
-                const int sx = (x * cw) / 1920;
-                drow[x * 4 + 0] = srow[sx * 4 + 0];
-                drow[x * 4 + 1] = srow[sx * 4 + 1];
-                drow[x * 4 + 2] = srow[sx * 4 + 2];
-                drow[x * 4 + 3] = 255;
-            }
-        }
-    }
-
-    VisionEngine::BgraToGray(out_frame.bgra.data(), 1920, 1080, 1920 * 4, out_frame.gray);
+    VisionEngine::ResizeBgraBilinear(
+        static_cast<const uint8_t*>(src_bits), cw, ch, cw * 4,
+        target_w, target_h, out_frame);
 
     SelectObject(hdc_src, old_src);
     DeleteObject(hbm_src);
     DeleteDC(hdc_src);
     ReleaseDC(h, hdc_win);
-    return ok != FALSE;
+    return ok != FALSE && !out_frame.Empty();
 }
 
-bool Win32Controller::Click(int x1080, int y1080) {
-    return LongPress(x1080, y1080, 35);
+bool Win32Controller::Click(int x720, int y720) {
+    return ClickContact(x720, y720, 0, 35, false);
 }
 
-bool Win32Controller::LongPress(int x1080, int y1080, uint32_t duration_ms) {
+bool Win32Controller::ClickContact(int x720, int y720, int contact, uint32_t hold_ms, bool only_hover) {
     if (!RefreshClientMetrics()) return false;
     HWND h = reinterpret_cast<HWND>(hwnd_);
     int cx = 0, cy = 0;
-    ToClientPoint(x1080, y1080, cx, cy);
+    ToClientPoint(x720, y720, cx, cy);
+    last_touch_cx_ = cx;
+    last_touch_cy_ = cy;
+
+    UINT msg_down = 0, msg_up = 0;
+    WPARAM mk = 0;
+    DWORD ev_down = 0, ev_up = 0;
+    ButtonMessagesForContact(contact, msg_down, msg_up, mk, ev_down, ev_up);
 
     if (backend_ == InputBackend::BackgroundMessage) {
         const LPARAM lp = MAKELPARAM(cx, cy);
         PostMessageW(h, WM_MOUSEMOVE, 0, lp);
-        PostMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, lp);
-        Sleep(duration_ms);
-        PostMessageW(h, WM_LBUTTONUP, 0, lp);
+        if (!only_hover) {
+            PostMessageW(h, msg_down, mk, lp);
+            if (hold_ms > 0) Sleep(hold_ms);
+            PostMessageW(h, msg_up, 0, lp);
+        }
         return true;
     }
 
     SetCursorPos(info_.screen_x + cx, info_.screen_y + cy);
-    INPUT down{};
-    down.type = INPUT_MOUSE;
-    down.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-    SendInput(1, &down, sizeof(INPUT));
-    Sleep(duration_ms);
-    INPUT up{};
-    up.type = INPUT_MOUSE;
-    up.mi.dwFlags = MOUSEEVENTF_LEFTUP;
-    SendInput(1, &up, sizeof(INPUT));
+    if (!only_hover) {
+        INPUT down{};
+        down.type = INPUT_MOUSE;
+        down.mi.dwFlags = ev_down;
+        SendInput(1, &down, sizeof(INPUT));
+        if (hold_ms > 0) Sleep(hold_ms);
+        INPUT up{};
+        up.type = INPUT_MOUSE;
+        up.mi.dwFlags = ev_up;
+        SendInput(1, &up, sizeof(INPUT));
+    }
     return true;
 }
 
-bool Win32Controller::Swipe(int x0, int y0, int x1, int y1, uint32_t duration_ms) {
+bool Win32Controller::LongPress(int x720, int y720, uint32_t duration_ms, int contact) {
+    return ClickContact(x720, y720, contact, duration_ms, false);
+}
+
+bool Win32Controller::Swipe(
+    int x0, int y0, int x1, int y1,
+    uint32_t duration_ms, uint32_t end_hold_ms, bool only_hover, int contact) {
     if (!RefreshClientMetrics()) return false;
     HWND h = reinterpret_cast<HWND>(hwnd_);
     int cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;
     ToClientPoint(x0, y0, cx0, cy0);
     ToClientPoint(x1, y1, cx1, cy1);
+    last_touch_cx_ = cx1;
+    last_touch_cy_ = cy1;
+
+    UINT msg_down = 0, msg_up = 0;
+    WPARAM mk = 0;
+    DWORD ev_down = 0, ev_up = 0;
+    ButtonMessagesForContact(contact, msg_down, msg_up, mk, ev_down, ev_up);
 
     const int steps = std::max<int>(8, duration_ms / 16);
     const DWORD step_sleep = std::max<DWORD>(4, duration_ms / steps);
 
     if (backend_ == InputBackend::BackgroundMessage) {
-        PostMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(cx0, cy0));
+        PostMessageW(h, WM_MOUSEMOVE, 0, MAKELPARAM(cx0, cy0));
+        if (!only_hover) {
+            PostMessageW(h, msg_down, mk, MAKELPARAM(cx0, cy0));
+        }
         for (int i = 1; i <= steps; ++i) {
             int ix = cx0 + ((cx1 - cx0) * i) / steps;
             int iy = cy0 + ((cy1 - cy0) * i) / steps;
-            PostMessageW(h, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(ix, iy));
+            PostMessageW(h, WM_MOUSEMOVE, only_hover ? 0 : mk, MAKELPARAM(ix, iy));
             Sleep(step_sleep);
         }
-        PostMessageW(h, WM_LBUTTONUP, 0, MAKELPARAM(cx1, cy1));
+        if (end_hold_ms > 0) Sleep(end_hold_ms);
+        if (!only_hover) {
+            PostMessageW(h, msg_up, 0, MAKELPARAM(cx1, cy1));
+        }
         return true;
     }
 
     SetCursorPos(info_.screen_x + cx0, info_.screen_y + cy0);
-    INPUT down{};
-    down.type = INPUT_MOUSE;
-    down.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-    SendInput(1, &down, sizeof(INPUT));
+    if (!only_hover) {
+        INPUT down{};
+        down.type = INPUT_MOUSE;
+        down.mi.dwFlags = ev_down;
+        SendInput(1, &down, sizeof(INPUT));
+    }
     for (int i = 1; i <= steps; ++i) {
         int ix = cx0 + ((cx1 - cx0) * i) / steps;
         int iy = cy0 + ((cy1 - cy0) * i) / steps;
         SetCursorPos(info_.screen_x + ix, info_.screen_y + iy);
         Sleep(step_sleep);
     }
+    if (end_hold_ms > 0) Sleep(end_hold_ms);
+    if (!only_hover) {
+        INPUT up{};
+        up.type = INPUT_MOUSE;
+        up.mi.dwFlags = ev_up;
+        SendInput(1, &up, sizeof(INPUT));
+    }
+    return true;
+}
+
+bool Win32Controller::TouchDown(int contact, int x720, int y720) {
+    if (!RefreshClientMetrics()) return false;
+    HWND h = reinterpret_cast<HWND>(hwnd_);
+    int cx = 0, cy = 0;
+    ToClientPoint(x720, y720, cx, cy);
+    last_touch_cx_ = cx;
+    last_touch_cy_ = cy;
+
+    UINT msg_down = 0, msg_up = 0;
+    WPARAM mk = 0;
+    DWORD ev_down = 0, ev_up = 0;
+    ButtonMessagesForContact(contact, msg_down, msg_up, mk, ev_down, ev_up);
+
+    if (backend_ == InputBackend::BackgroundMessage) {
+        const LPARAM lp = MAKELPARAM(cx, cy);
+        PostMessageW(h, WM_MOUSEMOVE, 0, lp);
+        PostMessageW(h, msg_down, mk, lp);
+        return true;
+    }
+    SetCursorPos(info_.screen_x + cx, info_.screen_y + cy);
+    INPUT down{};
+    down.type = INPUT_MOUSE;
+    down.mi.dwFlags = ev_down;
+    SendInput(1, &down, sizeof(INPUT));
+    return true;
+}
+
+bool Win32Controller::TouchMove(int contact, int x720, int y720) {
+    if (!RefreshClientMetrics()) return false;
+    HWND h = reinterpret_cast<HWND>(hwnd_);
+    int cx = 0, cy = 0;
+    ToClientPoint(x720, y720, cx, cy);
+    last_touch_cx_ = cx;
+    last_touch_cy_ = cy;
+
+    UINT msg_down = 0, msg_up = 0;
+    WPARAM mk = 0;
+    DWORD ev_down = 0, ev_up = 0;
+    ButtonMessagesForContact(contact, msg_down, msg_up, mk, ev_down, ev_up);
+
+    if (backend_ == InputBackend::BackgroundMessage) {
+        PostMessageW(h, WM_MOUSEMOVE, mk, MAKELPARAM(cx, cy));
+        return true;
+    }
+    SetCursorPos(info_.screen_x + cx, info_.screen_y + cy);
+    return true;
+}
+
+bool Win32Controller::TouchUp(int contact) {
+    if (!RefreshClientMetrics()) return false;
+    HWND h = reinterpret_cast<HWND>(hwnd_);
+
+    UINT msg_down = 0, msg_up = 0;
+    WPARAM mk = 0;
+    DWORD ev_down = 0, ev_up = 0;
+    ButtonMessagesForContact(contact, msg_down, msg_up, mk, ev_down, ev_up);
+
+    if (backend_ == InputBackend::BackgroundMessage) {
+        PostMessageW(h, msg_up, 0, MAKELPARAM(last_touch_cx_, last_touch_cy_));
+        return true;
+    }
     INPUT up{};
     up.type = INPUT_MOUSE;
-    up.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+    up.mi.dwFlags = ev_up;
     SendInput(1, &up, sizeof(INPUT));
     return true;
 }
 
-bool Win32Controller::PressKey(uint16_t vk_code, uint32_t hold_ms) {
+bool Win32Controller::Scroll(int x720, int y720, int dx, int dy) {
+    if (!RefreshClientMetrics()) return false;
+    HWND h = reinterpret_cast<HWND>(hwnd_);
+    int cx = 0, cy = 0;
+    ToClientPoint(x720, y720, cx, cy);
+    const int sx = info_.screen_x + cx;
+    const int sy = info_.screen_y + cy;
+
+    if (backend_ == InputBackend::BackgroundMessage) {
+        PostMessageW(h, WM_MOUSEMOVE, 0, MAKELPARAM(cx, cy));
+        if (dy != 0) {
+            PostMessageW(h, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<short>(dy)), MAKELPARAM(sx, sy));
+        }
+        if (dx != 0) {
+            PostMessageW(h, WM_MOUSEHWHEEL, MAKEWPARAM(0, static_cast<short>(dx)), MAKELPARAM(sx, sy));
+        }
+        return true;
+    }
+
+    SetCursorPos(sx, sy);
+    if (dy != 0) {
+        INPUT wh{};
+        wh.type = INPUT_MOUSE;
+        wh.mi.dwFlags = MOUSEEVENTF_WHEEL;
+        wh.mi.mouseData = static_cast<DWORD>(dy);
+        SendInput(1, &wh, sizeof(INPUT));
+    }
+    if (dx != 0) {
+        INPUT hwh{};
+        hwh.type = INPUT_MOUSE;
+        hwh.mi.dwFlags = MOUSEEVENTF_HWHEEL;
+        hwh.mi.mouseData = static_cast<DWORD>(dx);
+        SendInput(1, &hwh, sizeof(INPUT));
+    }
+    return true;
+}
+
+bool Win32Controller::RelativeMove(int dx, int dy) {
+    if (!RefreshClientMetrics()) return false;
+    const int scaled_dx = (dx * std::max(1, info_.client_w)) / kWorkWidth;
+    const int scaled_dy = (dy * std::max(1, info_.client_h)) / kWorkHeight;
+
+    if (backend_ == InputBackend::BackgroundMessage) {
+        HWND h = reinterpret_cast<HWND>(hwnd_);
+        last_touch_cx_ = std::clamp(last_touch_cx_ + scaled_dx, 0, info_.client_w);
+        last_touch_cy_ = std::clamp(last_touch_cy_ + scaled_dy, 0, info_.client_h);
+        PostMessageW(h, WM_MOUSEMOVE, 0, MAKELPARAM(last_touch_cx_, last_touch_cy_));
+        return true;
+    }
+
+    INPUT mv{};
+    mv.type = INPUT_MOUSE;
+    mv.mi.dx = scaled_dx;
+    mv.mi.dy = scaled_dy;
+    mv.mi.dwFlags = MOUSEEVENTF_MOVE;
+    SendInput(1, &mv, sizeof(INPUT));
+    return true;
+}
+
+bool Win32Controller::KeyDown(uint16_t vk_code) {
     if (!IsAttached()) return false;
     HWND h = reinterpret_cast<HWND>(hwnd_);
     if (backend_ == InputBackend::BackgroundMessage) {
         UINT scan = MapVirtualKeyW(vk_code, MAPVK_VK_TO_VSC);
         PostMessageW(h, WM_KEYDOWN, vk_code, (scan << 16) | 1u);
-        Sleep(hold_ms);
+        return true;
+    }
+    INPUT in{};
+    in.type = INPUT_KEYBOARD;
+    in.ki.wVk = vk_code;
+    SendInput(1, &in, sizeof(INPUT));
+    return true;
+}
+
+bool Win32Controller::KeyUp(uint16_t vk_code) {
+    if (!IsAttached()) return false;
+    HWND h = reinterpret_cast<HWND>(hwnd_);
+    if (backend_ == InputBackend::BackgroundMessage) {
+        UINT scan = MapVirtualKeyW(vk_code, MAPVK_VK_TO_VSC);
         PostMessageW(h, WM_KEYUP, vk_code, (scan << 16) | 0xC0000001u);
         return true;
     }
-
-    INPUT in[2]{};
-    in[0].type = INPUT_KEYBOARD;
-    in[0].ki.wVk = vk_code;
-    SendInput(1, &in[0], sizeof(INPUT));
-    Sleep(hold_ms);
-    in[1].type = INPUT_KEYBOARD;
-    in[1].ki.wVk = vk_code;
-    in[1].ki.dwFlags = KEYEVENTF_KEYUP;
-    SendInput(1, &in[1], sizeof(INPUT));
+    INPUT in{};
+    in.type = INPUT_KEYBOARD;
+    in.ki.wVk = vk_code;
+    in.ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(1, &in, sizeof(INPUT));
     return true;
+}
+
+bool Win32Controller::PressKey(uint16_t vk_code, uint32_t hold_ms) {
+    if (!KeyDown(vk_code)) return false;
+    if (hold_ms > 0) Sleep(hold_ms);
+    return KeyUp(vk_code);
+}
+
+bool Win32Controller::ModifierClick(uint16_t mod_vk, int x720, int y720, uint32_t hold_ms) {
+    if (!KeyDown(mod_vk)) return false;
+    Sleep(35);
+    const bool ok = ClickContact(x720, y720, 0, hold_ms, false);
+    Sleep(35);
+    KeyUp(mod_vk);
+    return ok;
+}
+
+bool Win32Controller::ModifierSwipe(uint16_t mod_vk, int x0, int y0, int x1, int y1, uint32_t duration_ms) {
+    if (!KeyDown(mod_vk)) return false;
+    Sleep(35);
+    const bool ok = Swipe(x0, y0, x1, y1, duration_ms, 0, false, 0);
+    Sleep(35);
+    KeyUp(mod_vk);
+    return ok;
 }
 
 bool Win32Controller::InputTextUtf8(const std::string& text) {
@@ -286,6 +504,13 @@ bool Win32Controller::InputTextUtf8(const std::string& text) {
     for (wchar_t ch : wstr) {
         PostMessageW(h, WM_CHAR, static_cast<WPARAM>(ch), 1);
     }
+    return true;
+}
+
+bool Win32Controller::CloseGameWindow() {
+    if (!IsAttached()) return false;
+    HWND h = reinterpret_cast<HWND>(hwnd_);
+    PostMessageW(h, WM_CLOSE, 0, 0);
     return true;
 }
 

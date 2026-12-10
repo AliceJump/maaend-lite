@@ -52,6 +52,8 @@ public:
     const PakImageEntry* FindImage(std::string_view rel_path) const noexcept;
     const PakTask* FindTask(std::string_view name, uint32_t* out_idx = nullptr) const noexcept;
 
+    bool ReadDataText(std::string_view data_key, std::string& out_utf8) const;
+
     static uint32_t ComputeCrc32(const uint8_t* data, size_t len) noexcept;
     static bool InflateZlib(std::span<const uint8_t> zbuf, size_t expected_uncomp, std::vector<uint8_t>& out);
 

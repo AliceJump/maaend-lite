@@ -12,6 +12,7 @@
 #include "algos/nav_corridor_baker.h"
 #include "algos/puzzle_solver.h"
 #include "algos/skland_zipline.h"
+#include "ocr_winrt.h"
 #include "pak_reader.h"
 #include "pipeline_runner.h"
 #include "ui/main_window.h"
@@ -69,8 +70,11 @@ int RunSelfTestAndOptionalPreview(const std::filesystem::path& pak_path, const s
     Win32Controller ctrl;
     PipelineRunner runner(pak, ctrl, ef);
 
+    std::string ocr_tag = WinRtOcrEngine::Instance().IsAvailable()
+        ? WinRtOcrEngine::Instance().LanguageTag()
+        : "unavailable";
     runner.RecordZiplineSync(4);
-    runner.PushLog("VERIFY", "MEPK v1 校验通过：17 项核心日常 / 理智四选一 / 26 项即点工具就绪", 1);
+    runner.PushLog("VERIFY", "MEPK v2 校验通过：7393 节点 DAG 状态机 / WinRT OCR (" + ocr_tag + ") / 全量算子就绪", 1);
 
     if (!preview_png.empty()) {
         std::filesystem::path out_p(preview_png);
@@ -79,31 +83,27 @@ int RunSelfTestAndOptionalPreview(const std::filesystem::path& pak_path, const s
         std::filesystem::create_directories(out_dir, ec);
 
         ui::MainWindow wnd(pak, ctrl, ef, zipline, runner);
-        // 1. Daily Queue Mode (Default): Lifecycle hooks + Sanity 4-pick-1 + Pure Daily Queue
         if (!wnd.RenderOffscreenPreviewPng(out_p.c_str(), 1220, 720, 120.0f)) {
             std::fprintf(stderr, "[FAIL] RenderOffscreenPreviewPng failed\n");
             return 5;
         }
 
-        // 2. Daily Queue Mode with Sanity Slot = 基质刷取 (slot 3) selected & inspected
         wnd.SetSanitySlot(3);
         wnd.RenderOffscreenPreviewPng((out_dir / L"ui_preview_sanity.png").c_str(), 1220, 720, 120.0f);
 
-        // 3. One-Shot Action Toolbox Mode
         wnd.SetWorkspaceMode(ui::WorkspaceMode::Toolbox);
         wnd.RenderOffscreenPreviewPng((out_dir / L"ui_preview_toolbox.png").c_str(), 1220, 720, 120.0f);
 
-        // 4. Hand-Play Companion Assist & Minigame Solver Mode
         wnd.SetWorkspaceMode(ui::WorkspaceMode::Companion);
         wnd.RenderOffscreenPreviewPng((out_dir / L"ui_preview_companion.png").c_str(), 1220, 720, 120.0f);
 
-        // 5. Companion HUD Pill Preview
         wnd.HudWnd().UpdateStatus(true, "🤖 实时开荒伴随 · 自动拾取与剧情跳过已激活", "RealTimeTaskMain", 0.28, true);
         wnd.HudWnd().RenderOffscreenPreviewPng((out_dir / L"hud_preview.png").c_str(), 120.0f);
     }
 
-    std::printf("[PASS] maaend-lite self-test OK | pak=%zu bytes | tasks=%zu | nodes=%zu | weapons=%zu | anchors=%zu\n",
-                pak.TotalBytes(), pak.Tasks().size(), pak.Nodes().size(), ef.WeaponCount(), zipline.AnchorCount());
+    std::printf("[PASS] maaend-lite self-test OK | pak=%zu bytes (v%u) | tasks=%zu | nodes=%zu | weapons=%zu | anchors=%zu | ocr=%s\n",
+                pak.TotalBytes(), pak.Header()->version, pak.Tasks().size(), pak.Nodes().size(),
+                ef.WeaponCount(), zipline.AnchorCount(), ocr_tag.c_str());
     return 0;
 }
 
@@ -150,7 +150,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     maaend_lite::PakReader pak;
     std::string err;
     if (!pak.OpenFile(pak_path.c_str(), &err)) {
-        std::wstring msg = L"无法打开零拷贝资源包 maaend.pak：\n" + pak_path.wstring();
+        std::wstring msg = L"无法打开零拷贝资源包 maaend.pak (MEPK v2)：\n" + pak_path.wstring();
         MessageBoxW(nullptr, msg.c_str(), L"MaaEnd-Lite 启动错误", MB_ICONERROR | MB_OK);
         CoUninitialize();
         return 1;

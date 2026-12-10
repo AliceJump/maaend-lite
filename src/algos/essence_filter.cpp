@@ -35,12 +35,18 @@ std::string TrimAsciiAndFullwidthSpace(std::string_view sv) {
 std::string StripWeaponSkillSuffix(std::string_view raw) {
     size_t cut = raw.size();
     const std::string_view delims[] = {
-        "\xC2\xB7",
-        "\xE3\x83\xBB",
+        "\xC2\xB7",     // · (U+00B7)
+        "\xE3\x83\xBB", // ・ (U+30FB)
+        "\xE2\x80\xA2", // • (U+2022)
+        "\xE2\x80\xA7", // ‧ (U+2027)
+        "\xE3\x80\x81", // 、 (U+3001)
+        ".",
         ":",
-        "\xEF\xBC\x9A",
+        "\xEF\xBC\x9A", // ：
         "[",
-        "\xE3\x80\x90"
+        "\xE3\x80\x90", // 【
+        "(",
+        "\xEF\xBC\x88"  // （
     };
     for (auto d : delims) {
         size_t pos = raw.find(d);
@@ -174,7 +180,26 @@ std::string EssenceFilterEngine::ResolveCanonicalSkill(std::string_view raw, int
     }
     if (ContainsSkill(all_skills_, norm)) return norm;
 
-    if (CountUtf8Runes(norm) >= 5) {
+    // Handle OCR dropping the tiny middle dot '·' between skill root and suffix (e.g. "压制多层斩断" -> "压制")
+    auto try_longest_root_prefix = [&](const std::vector<std::string>& candidates) -> std::string {
+        std::string best;
+        for (const auto& cand : candidates) {
+            if (!cand.empty() && norm.starts_with(cand) && cand.size() > best.size()) {
+                best = cand;
+            }
+        }
+        return best;
+    };
+    if (expected_slot >= 1 && expected_slot <= 3) {
+        std::string slot_root = try_longest_root_prefix(slot_skills_[expected_slot - 1]);
+        if (!slot_root.empty()) return slot_root;
+    }
+    {
+        std::string global_root = try_longest_root_prefix(all_skills_);
+        if (!global_root.empty()) return global_root;
+    }
+
+    if (CountUtf8Runes(norm) >= 4) {
         auto try_prefix = [&](const std::vector<std::string>& candidates) -> std::string {
             std::string matched;
             int hits = 0;

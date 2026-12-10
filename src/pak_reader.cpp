@@ -189,7 +189,7 @@ bool PakReader::OpenFile(const wchar_t* path, std::string* err) {
     if (std::memcmp(hdr->magic, kPakMagic, 4) != 0 || hdr->version != kPakVersion ||
         hdr->total_bytes != size_) {
         Close();
-        if (err) *err = "MEPK header magic/version/size mismatch";
+        if (err) *err = "MEPK header magic/version/size mismatch (expected MEPK v2)";
         return false;
     }
 
@@ -277,12 +277,24 @@ const PakNode* PakReader::FindNode(std::string_view name) const noexcept {
 }
 
 const PakImageEntry* PakReader::FindImage(std::string_view rel_path) const noexcept {
+    std::string norm;
+    std::string_view query = rel_path;
+    if (query.starts_with("resource/image/")) {
+        query.remove_prefix(15);
+    } else if (query.starts_with("./resource/image/")) {
+        query.remove_prefix(17);
+    }
+    if (query.find('\\') != std::string_view::npos) {
+        norm.assign(query);
+        std::replace(norm.begin(), norm.end(), '\\', '/');
+        query = norm;
+    }
     auto imgs = Images();
-    auto it = std::lower_bound(imgs.begin(), imgs.end(), rel_path,
+    auto it = std::lower_bound(imgs.begin(), imgs.end(), query,
                                [this](const PakImageEntry& im, std::string_view key) {
                                    return Str(im.path_s) < key;
                                });
-    if (it != imgs.end() && Str(it->path_s) == rel_path) {
+    if (it != imgs.end() && Str(it->path_s) == query) {
         return &(*it);
     }
     return nullptr;
@@ -297,6 +309,36 @@ const PakTask* PakReader::FindTask(std::string_view name, uint32_t* out_idx) con
         }
     }
     return nullptr;
+}
+
+bool PakReader::ReadDataText(std::string_view data_key, std::string& out_utf8) const {
+    out_utf8.clear();
+    if (!IsOpen()) return false;
+
+    const PakImageEntry* entry = FindImage(data_key);
+    if (!entry) {
+        std::string full_key;
+        if (!data_key.starts_with("__data__/")) {
+            full_key = "__data__/";
+            full_key.append(data_key);
+        } else {
+            full_key.assign(data_key);
+        }
+        if (!full_key.ends_with(".zlib")) {
+            full_key.append(".zlib");
+        }
+        entry = FindImage(full_key);
+    }
+    if (!entry || entry->format_kind != 2 || entry->blob_idx >= Blobs().size()) {
+        return false;
+    }
+    const auto& blob = Blobs()[entry->blob_idx];
+    std::vector<uint8_t> raw;
+    if (!InflateZlib(BlobBytes(entry->blob_idx), blob.uncomp_len, raw)) {
+        return false;
+    }
+    out_utf8.assign(reinterpret_cast<const char*>(raw.data()), raw.size());
+    return true;
 }
 
 uint32_t PakReader::ComputeCrc32(const uint8_t* data, size_t len) noexcept {

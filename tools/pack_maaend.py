@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """
-Compile upstream MaaEnd assets/ into a single zero-copy memory-mapped MEPK v1 archive (maaend.pak).
+Compile upstream MaaEnd assets/ into a single zero-copy memory-mapped MEPK v2 archive (maaend.pak).
+Preserves 100% of MaaFramework v5 node JSON specifications, task/option/case pipeline_override patches,
+input pipeline_type flags, default_pipeline.json, and all assets/data/* JSON datasets.
 """
 import argparse
+import gzip
 import hashlib
 import io
 import json
+import re
 import struct
 import time
 import zlib
 from pathlib import Path
 
-import json5
 from PIL import Image
 
 
@@ -34,21 +37,88 @@ class StringPool:
 
 
 RECO_MAP = {
-    "DirectHit": 0, "TemplateMatch": 1, "FeatureMatch": 2, "ColorMatch": 3,
-    "OCR": 4, "NeuralNetworkDetect": 5, "NeuralNetworkClassify": 5,
-    "And": 6, "Or": 7, "Custom": 8,
+    "DirectHit": 0,
+    "TemplateMatch": 1,
+    "FeatureMatch": 2,
+    "ColorMatch": 3,
+    "OCR": 4,
+    "NeuralNetworkDetect": 5,
+    "NeuralNetworkClassify": 5,
+    "And": 6,
+    "Or": 7,
+    "Custom": 8,
 }
 ACT_MAP = {
-    "DoNothing": 0, "Click": 1, "LongPress": 2, "Swipe": 3, "MultiSwipe": 3,
-    "Key": 4, "ClickKey": 4, "LongPressKey": 4, "InputText": 5,
-    "StartApp": 6, "StopApp": 7, "StopTask": 8, "Custom": 9,
+    "DoNothing": 0,
+    "Click": 1,
+    "LongPress": 2,
+    "Swipe": 3,
+    "MultiSwipe": 3,
+    "Key": 4,
+    "ClickKey": 4,
+    "InputText": 5,
+    "StartApp": 6,
+    "StopApp": 7,
+    "StopTask": 8,
+    "Custom": 9,
+    "KeyDown": 10,
+    "KeyUp": 11,
+    "LongPressKey": 12,
+    "Scroll": 13,
+    "TouchDown": 14,
+    "TouchMove": 15,
+    "TouchUp": 16,
+    "Screencap": 17,
 }
 OPT_TYPE_MAP = {"select": 0, "switch": 1, "checkbox": 2, "input": 3}
 
 
+def strip_jsonc(text: str) -> str:
+    out: list[str] = []
+    i, n = 0, len(text)
+    in_str = False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] not in "\r\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return re.sub(r",(\s*[\]}])", r"\1", "".join(out))
+
+
 def load_jsonc(path: Path):
-    with open(path, "r", encoding="utf-8") as f:
-        return json5.load(f)
+    text = path.read_text(encoding="utf-8-sig")
+    return json.loads(strip_jsonc(text))
+
+
+def dump_min_json(obj) -> str:
+    if not obj:
+        return ""
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
 def resolve_i18n(val, zh_map: dict[str, str]) -> str:
@@ -82,7 +152,11 @@ def normalize_str_list(val) -> list[str]:
             if isinstance(item, str):
                 out.append(item)
             elif isinstance(item, dict) and isinstance(item.get("name"), str):
-                prefix = "[JumpBack]" if item.get("jump_back") else ""
+                prefix = ""
+                if item.get("jump_back"):
+                    prefix += "[JumpBack]"
+                if item.get("anchor"):
+                    prefix += "[Anchor]"
                 out.append(prefix + item["name"])
         return out
     return []
@@ -173,7 +247,12 @@ def main() -> None:
         odef = merged_options[oname]
         otype = OPT_TYPE_MAP.get(str(odef.get("type", "select")).lower(), 0)
         def_case = odef.get("default_case", "")
-        def_case_str = ",".join(str(x) for x in def_case) if isinstance(def_case, list) else (str(def_case) if def_case is not None else "")
+        def_case_str = (
+            ",".join(str(x) for x in def_case)
+            if isinstance(def_case, list)
+            else (str(def_case) if def_case is not None else "")
+        )
+        opt_ov_str = dump_min_json(odef.get("pipeline_override"))
 
         raw_cases = list(odef.get("cases", []))
         if otype == 3 and not raw_cases and isinstance(odef.get("inputs"), list):
@@ -182,6 +261,7 @@ def main() -> None:
                     "name": inp.get("name", "value"),
                     "label": inp.get("label", ""),
                     "description": inp.get("default", ""),
+                    "_is_int": 1 if str(inp.get("pipeline_type", "string")).lower() == "int" else 0,
                 })
 
         case_first = len(cases_list)
@@ -189,22 +269,23 @@ def main() -> None:
             cname = str(c.get("name", ""))
             sub_opts = [opt_name_to_idx[so] for so in c.get("option", []) if so in opt_name_to_idx]
             sub_first, sub_cnt = push_u32_slice(sub_opts)
-            ov = c.get("pipeline_override")
-            ov_str = json.dumps(ov, ensure_ascii=False, separators=(",", ":")) if ov else ""
+            ov_str = dump_min_json(c.get("pipeline_override"))
+            cflags = int(c.get("_is_int", 0))
             cases_list.append(struct.pack(
-                "<IIIIII",
+                "<IIIIIII",
                 sp.intern(cname),
                 sp.intern(resolve_i18n(c.get("label", cname), zh_map)),
                 sp.intern(resolve_i18n(c.get("description", ""), zh_map)),
-                sub_first, sub_cnt, sp.intern(ov_str),
+                sub_first, sub_cnt, sp.intern(ov_str), cflags,
             ))
         case_cnt = len(cases_list) - case_first
         options_bin.extend(struct.pack(
-            "<IIIIIIII",
+            "<IIIIIIIII",
             sp.intern(oname),
             sp.intern(resolve_i18n(odef.get("label", oname), zh_map)),
             sp.intern(resolve_i18n(odef.get("description", ""), zh_map)),
             otype, sp.intern(def_case_str), case_first, case_cnt, 0,
+            sp.intern(opt_ov_str),
         ))
     option_cases_bin = b"".join(cases_list)
 
@@ -217,8 +298,9 @@ def main() -> None:
         tgroup = tgroups[0] if isinstance(tgroups, list) and tgroups else (tgroups if isinstance(tgroups, str) else "other_menu")
         topts = [opt_name_to_idx[o] for o in t.get("option", []) if o in opt_name_to_idx]
         opt_first, opt_cnt = push_u32_slice(topts)
+        task_ov_str = dump_min_json(t.get("pipeline_override"))
         tasks_bin.extend(struct.pack(
-            "<IIIIIIII",
+            "<IIIIIIIII",
             sp.intern(tname),
             sp.intern(resolve_i18n(t.get("label", tname), zh_map)),
             sp.intern(resolve_i18n(t.get("description", ""), zh_map)),
@@ -226,6 +308,7 @@ def main() -> None:
             sp.intern(tgroup),
             opt_first, opt_cnt,
             1 if t.get("default_check", False) else 0,
+            sp.intern(task_ov_str),
         ))
 
     presets_bin = bytearray()
@@ -239,7 +322,7 @@ def main() -> None:
                 continue
             enabled = 1 if item.get("enabled", True) else 0
             opt_obj = item.get("option")
-            opt_json_s = sp.intern(json.dumps(opt_obj, ensure_ascii=False, separators=(",", ":")) if opt_obj else "")
+            opt_json_s = sp.intern(dump_min_json(opt_obj))
             preset_items_list.append(struct.pack("<IIII", task_name_to_idx[it_name], enabled, opt_json_s, 0))
         item_cnt = len(preset_items_list) - item_first
         presets_bin.extend(struct.pack(
@@ -282,6 +365,14 @@ def main() -> None:
         blobs_list.append(struct.pack("<IIII", off, len(payload), uncomp_len, crc))
         sha_to_blob_idx[digest] = bidx
         return bidx
+
+    def register_zlib_data_entry(vpath: str, raw_utf8: bytes, out_list: list[tuple[str, bytes]]) -> None:
+        zcomp = zlib.compress(raw_utf8, level=9)
+        bidx = register_blob(zcomp, len(raw_utf8))
+        out_list.append((
+            vpath,
+            struct.pack("<II4H4I", sp.intern(vpath), bidx, 0, 0, 0, 0, 2, 1, 0, 0),
+        ))
 
     def process_image_file(p: Path, rel: str) -> tuple[int, int, int, int, int, int]:
         cached = canon_path_to_blob.get(p)
@@ -328,20 +419,44 @@ def main() -> None:
         bidx, w, h, ow, oh, fmt = process_image_file(target_p, target_rel)
         images_records.append((rel, struct.pack("<II4H4I", sp.intern(rel), bidx, w, h, ow, oh, fmt, 0, 0, 0)))
 
-    zipline_path = assets_dir / "data/MapNavigator/zipline_frames.json"
-    if zipline_path.exists():
-        zl_min = json.dumps(load_jsonc(zipline_path), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        zl_comp = zlib.compress(zl_min, level=9)
-        zl_bidx = register_blob(zl_comp, len(zl_min))
-        images_records.append((
-            "__data__/zipline_frames.json.zlib",
-            struct.pack("<II4H4I", sp.intern("__data__/zipline_frames.json.zlib"), zl_bidx, 0, 0, 0, 0, 2, 1, 0, 0),
-        ))
+    def_pipe_path = assets_dir / "resource/default_pipeline.json"
+    default_pipe_cfg = {}
+    if def_pipe_path.exists():
+        default_pipe_obj = load_jsonc(def_pipe_path)
+        default_pipe_cfg = default_pipe_obj.get("Default", default_pipe_obj) if isinstance(default_pipe_obj, dict) else {}
+        register_zlib_data_entry(
+            "__data__/default_pipeline.json.zlib",
+            dump_min_json(default_pipe_obj).encode("utf-8"),
+            images_records,
+        )
+
+    data_root = assets_dir / "data"
+    embedded_data_files = 0
+    if data_root.exists():
+        for dp in sorted(data_root.rglob("*")):
+            if not dp.is_file():
+                continue
+            rel_data = dp.relative_to(data_root).as_posix()
+            if rel_data.endswith(".json"):
+                min_bytes = dump_min_json(load_jsonc(dp)).encode("utf-8")
+                register_zlib_data_entry(f"__data__/{rel_data}.zlib", min_bytes, images_records)
+                embedded_data_files += 1
+                if rel_data == "MapNavigator/zipline_frames.json":
+                    register_zlib_data_entry("__data__/zipline_frames.json.zlib", min_bytes, images_records)
+            elif rel_data.endswith(".json.gz"):
+                uncomp = gzip.decompress(dp.read_bytes())
+                clean_rel = rel_data[:-3]
+                min_bytes = dump_min_json(json.loads(strip_jsonc(uncomp.decode("utf-8-sig")))).encode("utf-8")
+                register_zlib_data_entry(f"__data__/{clean_rel}.zlib", min_bytes, images_records)
+                embedded_data_files += 1
 
     images_records.sort(key=lambda x: x[0])
     rel_to_img_idx = {rel: idx for idx, (rel, _) in enumerate(images_records)}
     images_bin = b"".join(rec for _, rec in images_records)
     blobs_bin = b"".join(blobs_list)
+
+    def_pre_delay = int(default_pipe_cfg.get("pre_delay", 200))
+    def_post_delay = int(default_pipe_cfg.get("post_delay", 200))
 
     pipe_dir = assets_dir / "resource/pipeline"
     merged_pipe: dict[str, dict] = {}
@@ -350,13 +465,13 @@ def main() -> None:
             continue
         obj = load_jsonc(p)
         if isinstance(obj, dict):
-            merged_pipe.update(obj)
+            for k, v in obj.items():
+                if not k.startswith("$") and isinstance(v, dict):
+                    merged_pipe[k] = v
 
     nodes_bin = bytearray()
     for nname in sorted(merged_pipe.keys()):
         nd = merged_pipe[nname]
-        if not isinstance(nd, dict):
-            continue
         reco_raw = nd.get("recognition", "DirectHit")
         rparam = (reco_raw.get("param", {}) if isinstance(reco_raw.get("param"), dict) else {}) if isinstance(reco_raw, dict) else nd
         rtype_str = str(reco_raw.get("type", "DirectHit")) if isinstance(reco_raw, dict) else str(reco_raw)
@@ -372,9 +487,9 @@ def main() -> None:
         thr_raw = rparam.get("threshold", nd.get("threshold", 0.8))
         thr = float(thr_raw[0]) if isinstance(thr_raw, list) and thr_raw else (float(thr_raw) if isinstance(thr_raw, (int, float)) else 0.8)
 
-        pre_delay = int(nd.get("pre_delay", 200) or 0) & 0xFFFFFFFF
-        post_delay = int(nd.get("post_delay", 200) or 0) & 0xFFFFFFFF
-        max_hit = int(nd.get("max_hit", 0xFFFFFFFF) or 0xFFFFFFFF) & 0xFFFFFFFF
+        pre_delay = int(nd.get("pre_delay", def_pre_delay)) & 0xFFFFFFFF
+        post_delay = int(nd.get("post_delay", def_post_delay)) & 0xFFFFFFFF
+        max_hit = int(nd["max_hit"]) & 0xFFFFFFFF if "max_hit" in nd and nd["max_hit"] is not None else 0xFFFFFFFF
 
         tpl_indices = [rel_to_img_idx[t] for t in normalize_str_list(rparam.get("template", nd.get("template"))) if t in rel_to_img_idx]
         tpl_first, tpl_cnt = push_u32_slice(tpl_indices)
@@ -383,10 +498,17 @@ def main() -> None:
 
         custom_reco = str(rparam.get("custom_recognition", nd.get("custom_recognition", "")))
         custom_act = str(aparam.get("custom_action", nd.get("custom_action", "")))
-        exp_list = normalize_str_list(rparam.get("expected", nd.get("expected")))
+        exp_raw = rparam.get("expected", nd.get("expected"))
+        if isinstance(exp_raw, (int, float)):
+            exp_list = [str(exp_raw)]
+        else:
+            exp_list = normalize_str_list(exp_raw)
+
+        runtime_spec = {k: v for k, v in nd.items() if k not in ("desc", "doc")}
+        spec_json_str = json.dumps(runtime_spec, ensure_ascii=False, separators=(",", ":"))
 
         nodes_bin.extend(struct.pack(
-            "<IIHH4h4hf12I",
+            "<IIHH4h4hf13I",
             sp.intern(nname), sp.intern(str(nd.get("desc", ""))),
             reco_kind, act_kind,
             roi[0], roi[1], roi[2], roi[3],
@@ -395,6 +517,7 @@ def main() -> None:
             tpl_first, tpl_cnt, next_first, next_cnt, err_first, err_cnt,
             sp.intern(custom_reco), sp.intern(custom_act),
             sp.intern("|".join(exp_list) if exp_list else ""),
+            sp.intern(spec_json_str),
         ))
 
     ef_dir = assets_dir / "data/EssenceFilter"
@@ -437,6 +560,7 @@ def main() -> None:
         skills_bin.extend(struct.pack("<IIIII", 4, 0, sp.intern(str(sw)), 0, 0))
         skill_entry_count += 1
 
+    node_struct_size = 84
     u32_bin = struct.pack(f"<{len(u32_list)}I", *u32_list) if u32_list else b""
     section_payloads = [
         (bytes(sp.buf), len(sp.offsets)),
@@ -447,7 +571,7 @@ def main() -> None:
         (bytes(option_cases_bin), len(cases_list)),
         (bytes(presets_bin), len(merged_presets)),
         (bytes(preset_items_bin), len(preset_items_list)),
-        (bytes(nodes_bin), len(nodes_bin) // 80),
+        (bytes(nodes_bin), len(nodes_bin) // node_struct_size),
         (bytes(images_bin), len(images_records)),
         (bytes(blobs_bin), len(blobs_list)),
         (bytes(weapons_bin), wpn_count),
@@ -466,7 +590,7 @@ def main() -> None:
 
     total_bytes = base_off + len(body)
     payload_crc = zlib.crc32(body) & 0xFFFFFFFF
-    hdr_prefix = bytearray(struct.pack("<4sIII", b"MEPK", 1, 0, total_bytes))
+    hdr_prefix = bytearray(struct.pack("<4sIII", b"MEPK", 2, 0, total_bytes))
     for off, cnt, blen in sec_descs:
         hdr_prefix.extend(struct.pack("<III", off, cnt, blen))
     hdr = bytes(hdr_prefix) + struct.pack("<II", zlib.crc32(hdr_prefix) & 0xFFFFFFFF, payload_crc)
@@ -478,6 +602,7 @@ def main() -> None:
 
     comp_pak = zlib.compress(full_pak, level=9)
     audit = {
+        "pak_version": 2,
         "upstream_asset_files": len(raw_asset_files),
         "upstream_assets_mib": round(raw_assets_bytes / (1024 * 1024), 2),
         "upstream_win_release_uncomp_mib": 422.64,
@@ -491,8 +616,9 @@ def main() -> None:
         "options": len(opt_names_sorted),
         "option_cases": len(cases_list),
         "presets": len(merged_presets),
-        "pipeline_nodes": len(nodes_bin) // 80,
+        "pipeline_nodes": len(nodes_bin) // node_struct_size,
         "image_entries": len(images_records),
+        "embedded_data_files": embedded_data_files,
         "unique_blobs": len(blobs_list),
         "aliased_duplicate_icons": aliased_count,
         "weapons": wpn_count,

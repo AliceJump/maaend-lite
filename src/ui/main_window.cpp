@@ -473,7 +473,7 @@ void MainWindow::StartAssembledDailyQueue() {
         push_forced_on(idx_close_game_);
     }
 
-    runner_.StartQueue(std::move(assembled), true);
+    runner_.StartQueue(std::move(assembled), false);
     SyncHudState();
 }
 
@@ -484,7 +484,7 @@ void MainWindow::TriggerToolAction(uint32_t task_idx, bool opens_zipline_dlg) {
         return;
     }
     if (task_idx < task_configs_.size()) {
-        runner_.StartSingleTask(task_configs_[task_idx], RunLaunchKind::SingleTool, true);
+        runner_.StartSingleTask(task_configs_[task_idx], RunLaunchKind::SingleTool, false);
         SyncHudState();
     }
 }
@@ -494,7 +494,7 @@ void MainWindow::ToggleCompanionDaemon() {
         runner_.RequestStop();
     } else if (idx_realtime_ < task_configs_.size()) {
         SelectTaskByIndex(idx_realtime_);
-        runner_.StartSingleTask(task_configs_[idx_realtime_], RunLaunchKind::CompanionAssist, true);
+        runner_.StartSingleTask(task_configs_[idx_realtime_], RunLaunchKind::CompanionAssist, false);
     }
     SyncHudState();
 }
@@ -1411,7 +1411,7 @@ void MainWindow::DrawToTarget(void* d2d_rt, float width, float height) {
     if (tf_brand) tf_brand->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     DrawTextClipped(rt, app_title, tf_brand.Get(), D2D1::RectF(29.0f, 10.0f, 29.0f + brand_w + 6.0f, 42.0f), br_txt.Get());
 
-    const std::wstring tag_txt = L"C++20 终末地极简版 · 22.1MB";
+    const std::wstring tag_txt = L"C++20 原生完整版 · 24.4MB";
     const float tag_w = std::ceil(MeasureTextExtent(dw, tf_small.Get(), tag_txt, 240.0f).width) + 16.0f;
     const float tag_x0 = 29.0f + brand_w + 10.0f;
     if (tag_x0 + tag_w < btn_cursor_r - 8.0f) {

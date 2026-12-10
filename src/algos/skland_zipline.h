@@ -1,9 +1,11 @@
 #pragma once
 
 #include "../pak_reader.h"
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace maaend_lite {
@@ -16,6 +18,14 @@ struct ZiplineNode {
     float y = 0.0f;
     float z = 0.0f;
     bool user_unlocked = false;
+};
+
+struct ZiplineFrameCalib {
+    std::string zone_name;
+    std::string map_id;
+    std::array<float, 6> plane{1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
+    float height_scale = 1.0f;
+    float height_offset = 0.0f;
 };
 
 struct ZiplineSyncResult {
@@ -33,12 +43,15 @@ public:
 
     size_t AnchorCount() const noexcept { return anchors_.size(); }
     const std::vector<ZiplineNode>& Anchors() const noexcept { return anchors_; }
+    const std::vector<ZiplineFrameCalib>& Frames() const noexcept { return frames_; }
 
     ZiplineSyncResult ParseMarkerPayload(std::string_view payload) const;
-    ZiplineSyncResult FetchFromSklandWinHttp(std::string_view cred_token, std::string_view map_id = "1") const;
+    ZiplineSyncResult FetchFromSklandWinHttp(std::string_view cred_token, std::string_view map_id = "map01") const;
 
 private:
     std::vector<ZiplineNode> anchors_;
+    std::vector<ZiplineFrameCalib> frames_;
+    std::unordered_set<std::string> zipline_template_ids_;
 };
 
 } // namespace maaend_lite
