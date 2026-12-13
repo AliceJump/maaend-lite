@@ -797,12 +797,15 @@ bool MainWindow::Create(void* hinstance, int cmd_show) {
     hinstance_ = hinstance;
     HINSTANCE hi = static_cast<HINSTANCE>(hinstance);
 
+    HICON hIconLg = static_cast<HICON>(LoadImageW(hi, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR | LR_SHARED));
+    HICON hIconSm = static_cast<HICON>(LoadImageW(hi, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR | LR_SHARED));
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = reinterpret_cast<WNDPROC>(StaticWndProc);
     wc.hInstance = hi;
-    wc.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1));
+    wc.hIcon = hIconLg ? hIconLg : LoadIconW(hi, MAKEINTRESOURCEW(1));
+    wc.hIconSm = hIconSm ? hIconSm : wc.hIcon;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.lpszClassName = kMainWndClass;
     RegisterClassExW(&wc);
@@ -824,6 +827,8 @@ bool MainWindow::Create(void* hinstance, int cmd_show) {
         pos_x, pos_y, win_w, win_h,
         nullptr, nullptr, hi, this);
     if (!w) return false;
+    if (wc.hIcon) SendMessageW(w, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(wc.hIcon));
+    if (wc.hIconSm) SendMessageW(w, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(wc.hIconSm));
 
     BOOL dark = TRUE;
     DwmSetWindowAttribute(w, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark));

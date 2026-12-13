@@ -72,11 +72,15 @@ void ZiplineDialog::Show(void* hinstance, uintptr_t parent_hwnd) {
     if (!EnsureFactories()) return;
 
     HINSTANCE hinst = static_cast<HINSTANCE>(hinstance);
+    HICON hIconLg = static_cast<HICON>(LoadImageW(hinst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR | LR_SHARED));
+    HICON hIconSm = static_cast<HICON>(LoadImageW(hinst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR | LR_SHARED));
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = reinterpret_cast<WNDPROC>(StaticWndProc);
     wc.hInstance = hinst;
+    wc.hIcon = hIconLg ? hIconLg : LoadIconW(hinst, MAKEINTRESOURCEW(1));
+    wc.hIconSm = hIconSm ? hIconSm : wc.hIcon;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.lpszClassName = kZiplineWndClass;
     RegisterClassExW(&wc);
@@ -101,6 +105,8 @@ void ZiplineDialog::Show(void* hinstance, uintptr_t parent_hwnd) {
         pos_x, pos_y, w, h,
         reinterpret_cast<HWND>(parent_hwnd), nullptr, hinst, this);
     if (!wnd) return;
+    if (wc.hIcon) SendMessageW(wnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(wc.hIcon));
+    if (wc.hIconSm) SendMessageW(wnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(wc.hIconSm));
 
     BOOL dark = TRUE;
     DwmSetWindowAttribute(wnd, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark));
